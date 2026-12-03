@@ -1,13 +1,19 @@
 import operator
 from typing import Annotated, Sequence, TypedDict
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
-from langgraph.graph import StateGraph, END
-from langgraph.prebuilt import ToolNode
-from langchain_ollama import ChatOllama
 
-from llmops_common.client.base import langchain_ollama_kwargs
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_ollama import ChatOllama
+from langgraph.graph import END, StateGraph
+from langgraph.prebuilt import ToolNode
+from llmops_common.client.auth import GatewayAuth
 from llmops_common.config.settings import settings
-from review_lab.tools.analyzers import analyze_style, analyze_security, analyze_performance
+
+from review_lab.tools.analyzers import (
+    analyze_performance,
+    analyze_security,
+    analyze_style,
+)
+
 
 # 1. State Definition
 class AgentState(TypedDict):
@@ -26,7 +32,7 @@ llm = ChatOllama(
     model=settings.OLLAMA_DEFAULT_MODEL,
     temperature=0.1,
     # Sends LLM_API_KEY when the lab runs behind llmops-gateway.
-    **langchain_ollama_kwargs(),
+    **GatewayAuth.langchain_ollama_kwargs(),
 )
 
 # 3. Specialist Agents
