@@ -5,6 +5,7 @@ from langgraph.graph import StateGraph, END
 from langgraph.prebuilt import ToolNode
 from langchain_ollama import ChatOllama
 
+from llmops_common.client.base import langchain_ollama_kwargs
 from llmops_common.config.settings import settings
 from review_lab.tools.analyzers import analyze_style, analyze_security, analyze_performance
 
@@ -23,7 +24,9 @@ tool_node = ToolNode(tools)
 llm = ChatOllama(
     base_url=settings.OLLAMA_HOST,
     model=settings.OLLAMA_DEFAULT_MODEL,
-    temperature=0.1
+    temperature=0.1,
+    # Sends LLM_API_KEY when the lab runs behind llmops-gateway.
+    **langchain_ollama_kwargs(),
 )
 
 # 3. Specialist Agents

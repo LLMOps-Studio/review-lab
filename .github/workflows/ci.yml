@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [ "main" ]
 
+# Cancel older runs of the same branch to save runner minutes.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   LLMOPS_COMMON_REPO: LLMOps-Studio/llmops-common
 
