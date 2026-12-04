@@ -1,11 +1,37 @@
+import json
 from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from review_lab.api import app
+from review_lab.webhooks import GitHubWebhook
 
 # Initialize FastAPI Test Client
 client = TestClient(app)
+SECRET = "test-webhook-secret"
+
+
+class SignedWebhook:
+    """Posts a webhook body with the signature GitHub would send."""
+
+    @staticmethod
+    def post(payload: dict, secret: str = SECRET):
+        body = json.dumps(payload).encode()
+        signature = GitHubWebhook(secret).signature(body)
+        return client.post(
+            "/webhook/github",
+            content=body,
+            headers={
+                "Content-Type": "application/json",
+                GitHubWebhook.SIGNATURE_HEADER: signature,
+            },
+        )
+
+
+@pytest.fixture(autouse=True)
+def webhook_secret(monkeypatch):
+    monkeypatch.setenv(GitHubWebhook.SECRET_ENV, SECRET)
 
 
 def test_health_check():
@@ -35,7 +61,7 @@ def test_webhook_ignores_non_opened_events():
     """Only newly-opened PRs should trigger a review; other actions must be a no-op, not an error."""
     payload = {"action": "closed", "pull_request": {}}
 
-    response = client.post("/webhook/github", json=payload)
+    response = SignedWebhook.post(payload)
 
     assert response.status_code == 200
     assert response.json() == {
@@ -46,7 +72,7 @@ def test_webhook_ignores_non_opened_events():
 
 def test_webhook_missing_pull_request_is_ignored():
     """A payload with no pull_request key (e.g. a non-PR webhook event) must also be a no-op."""
-    response = client.post("/webhook/github", json={"action": "opened"})
+    response = SignedWebhook.post({"action": "opened"})
 
     assert response.status_code == 200
     assert response.json()["status"] == "ignored"
@@ -70,7 +96,7 @@ def test_webhook_opened_pr_queues_review(mock_get, mock_invoke, mock_post_commen
         },
     }
 
-    response = client.post("/webhook/github", json=payload)
+    response = SignedWebhook.post(payload)
 
     assert response.status_code == 200
     assert response.json() == {
@@ -79,6 +105,66 @@ def test_webhook_opened_pr_queues_review(mock_get, mock_invoke, mock_post_commen
     }
     # The background task runs synchronously under TestClient, so by the
     # time the request returns, the diff was fetched and the pipeline ran.
-    mock_get.assert_called_once_with("https://api.github.com/repos/x/y/pulls/1.diff")
+    mock_get.assert_called_once_with(
+        "https://api.github.com/repos/x/y/pulls/1.diff", timeout=30
+    )
     mock_invoke.assert_called_once()
     mock_post_comment.assert_called_once()
+
+
+OPENED = {
+    "action": "opened",
+    "pull_request": {
+        "diff_url": "https://github.com/x/y/pull/1.diff",
+        "comments_url": "https://api.github.com/repos/x/y/issues/1/comments",
+    },
+}
+
+
+class TestWebhookSignature:
+    def test_without_a_secret_the_webhook_is_off(self, monkeypatch):
+        monkeypatch.delenv(GitHubWebhook.SECRET_ENV)
+        assert SignedWebhook.post(OPENED).status_code == 503
+
+    def test_unsigned_event_is_refused(self):
+        response = client.post("/webhook/github", json=OPENED)
+        assert response.status_code == 401
+
+    def test_signature_of_another_secret_is_refused(self):
+        assert SignedWebhook.post(OPENED, secret="guess").status_code == 401
+
+    def test_changed_body_is_refused(self):
+        body = json.dumps(OPENED).encode()
+        signature = GitHubWebhook(SECRET).signature(body)
+        changed = body.replace(b"x/y", b"a/b")
+        response = client.post(
+            "/webhook/github",
+            content=changed,
+            headers={GitHubWebhook.SIGNATURE_HEADER: signature},
+        )
+        assert response.status_code == 401
+
+    @patch("review_lab.api.requests.get")
+    def test_urls_outside_github_are_refused(self, mock_get):
+        """The token must never go to a host from the payload."""
+        for field, url in (
+            ("comments_url", "https://evil.example/collect"),
+            ("diff_url", "http://github.com/x/y/pull/1.diff"),
+            ("comments_url", "https://api.github.com@evil.example/x"),
+        ):
+            payload = {
+                "action": "opened",
+                "pull_request": {**OPENED["pull_request"], field: url},
+            }
+            assert SignedWebhook.post(payload).status_code == 422, url
+        mock_get.assert_not_called()
+
+    def test_known_signature(self):
+        """The example of the GitHub documentation."""
+        webhook = GitHubWebhook("It's a Secret to Everybody")
+        header = (
+            "sha256=757107ea0eb2509fc211221cce984b8a37570b6d" "7586c22c46f4379c8b043e17"
+        )
+        assert webhook.verify(b"Hello, World!", header)
+        assert not webhook.verify(b"Hello, World!", header.upper())
+        assert not webhook.verify(b"Hello, World!", None)

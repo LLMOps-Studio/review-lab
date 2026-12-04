@@ -18,6 +18,22 @@ Traditional code review is bottlenecked by human bandwidth, while single-prompt 
    - **Summarizer:** Compiles findings into a professional markdown comment.
 4. **Langfuse:** Traces token usage and latency per sub-agent.
 
+## Webhook security
+
+The webhook endpoint `/webhook/github` accepts only events that GitHub signed.
+
+1. Make a random secret, for example with `openssl rand -hex 32`.
+2. Put the secret in the webhook settings of the GitHub repository (content type `application/json`).
+3. Set the same secret in `GITHUB_WEBHOOK_SECRET` for the lab.
+
+| Condition | Result |
+|---|---|
+| `GITHUB_WEBHOOK_SECRET` is not set | 503. The endpoint refuses all events. |
+| `X-Hub-Signature-256` is missing or wrong | 401. |
+| The diff URL or the comments URL is not a GitHub HTTPS URL | 422. The lab does not send `GITHUB_TOKEN` to other hosts. |
+
+The lab compares the HMAC-SHA256 of the raw body in constant time. The diff download and the review run in a background task, thus GitHub gets a fast response.
+
 ## 📊 Concrete Metrics (Smoke Test Baseline)
 | Metric | Value | Target |
 |---|---|---|
