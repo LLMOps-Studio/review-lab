@@ -23,18 +23,38 @@ class AgentState(TypedDict):
     next_agent: str
     active_agent: str  # Tracks which agent is currently executing or waiting for a tool
     final_review: str
+    # A model name of the gateway; default OLLAMA_DEFAULT_MODEL.
+    model: str
+    # Findings of bandit, pylint and the AST check, one per line. The
+    # summary must agree with them.
+    tool_findings: str
 
 # 2. Tool Integration & LLM Setup
 tools = [analyze_security, analyze_style, analyze_performance]
 tool_node = ToolNode(tools)
 
-llm = ChatOllama(
-    base_url=settings.OLLAMA_HOST,
-    model=settings.OLLAMA_DEFAULT_MODEL,
-    temperature=0.1,
-    # Sends LLM_API_KEY when the lab runs behind llmops-gateway.
-    **GatewayAuth.langchain_ollama_kwargs(),
-)
+
+
+class ChatModels:
+    """One ChatOllama client for each model name, made on first use."""
+
+    def __init__(self) -> None:
+        self._clients: dict[str, ChatOllama] = {}
+
+    def get(self, name: str | None) -> ChatOllama:
+        name = name or settings.OLLAMA_DEFAULT_MODEL
+        if name not in self._clients:
+            self._clients[name] = ChatOllama(
+                base_url=settings.OLLAMA_HOST,
+                model=name,
+                temperature=0.1,
+                # Sends LLM_API_KEY when the lab runs behind llmops-gateway.
+                **GatewayAuth.langchain_ollama_kwargs(),
+            )
+        return self._clients[name]
+
+
+chat_models = ChatModels()
 
 # 3. Specialist Agents
 def security_node(state: AgentState):
@@ -43,7 +63,7 @@ def security_node(state: AgentState):
         content="You are a strict Security Review Agent. Use the 'analyze_security' tool to scan the code. "
                 "If you receive tool results, provide a brief and concise summary of the security findings."
     )
-    tool_llm = llm.bind_tools([analyze_security])
+    tool_llm = chat_models.get(state.get("model")).bind_tools([analyze_security])
     
     messages = state["messages"]
     # If starting fresh or not returning from a tool, inject the prompt
@@ -60,7 +80,7 @@ def style_node(state: AgentState):
         content="You are a Python Style Agent. Use the 'analyze_style' tool to check the code. "
                 "If you receive tool results, provide a brief summary of the style issues."
     )
-    tool_llm = llm.bind_tools([analyze_style])
+    tool_llm = chat_models.get(state.get("model")).bind_tools([analyze_style])
     
     messages = state["messages"]
     if state.get("active_agent") != "style_node":
@@ -76,7 +96,7 @@ def performance_node(state: AgentState):
         content="You are a Performance Agent. Use the 'analyze_performance' tool to check the code. "
                 "If you receive tool results, provide a brief summary of the performance bottlenecks."
     )
-    tool_llm = llm.bind_tools([analyze_performance])
+    tool_llm = chat_models.get(state.get("model")).bind_tools([analyze_performance])
     
     messages = state["messages"]
     if state.get("active_agent") != "performance_node":
@@ -129,8 +149,14 @@ def summarizer_node(state: AgentState):
     summaries = [msg.content for msg in state["messages"] if msg.type == "ai" and not getattr(msg, "tool_calls", None)]
     context = "\n\n".join(summaries)
     
-    prompt = f"Here are the sub-agent summaries:\n{context}\n\nWrite the final markdown PR comment."
-    response = llm.invoke([sys_msg, HumanMessage(content=prompt)])
+    tool_findings = state.get("tool_findings") or "none"
+    prompt = (
+        f"Findings of the static analysis tools (these are facts):\n{tool_findings}\n\n"
+        f"Here are the sub-agent summaries:\n{context}\n\n"
+        "Write the final markdown PR comment. Do not contradict the tool findings; "
+        "start with the most severe one."
+    )
+    response = chat_models.get(state.get("model")).invoke([sys_msg, HumanMessage(content=prompt)])
     
     return {"final_review": response.content, "next_agent": END}
 

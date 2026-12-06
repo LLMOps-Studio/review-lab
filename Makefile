@@ -34,6 +34,3 @@ run-api:
 	@echo "Starting FastAPI server..."
 	micromamba run -n $(ENV_NAME) uvicorn review_lab.api:app --reload --port 8005
 
-run-ui:
-	@echo "Starting Streamlit UI..."
-	micromamba run -n $(ENV_NAME) streamlit run src/review_lab/app.py

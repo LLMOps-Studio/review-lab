@@ -19,7 +19,6 @@ dependencies = [
   "langfuse>=2.0.0",
   "pylint",
   "bandit",
-  "streamlit>=1.32.0",
   "llmops-common"
 ]
 
