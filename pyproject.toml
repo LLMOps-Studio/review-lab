@@ -10,6 +10,7 @@ authors = [
 dependencies = [
   "python-dotenv",
   "requests",
+  "httpx",
   "langchain>=0.3,<0.4",
   "langchain-core>=0.3,<0.4",
   "langchain-ollama>=0.3",

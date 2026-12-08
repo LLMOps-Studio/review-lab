@@ -1,7 +1,11 @@
-import pytest
 from unittest.mock import patch
-from fastapi.testclient import TestClient
 
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from llmops_common.config.settings import settings
+
+from review_lab.agents.graph import ChatModels
 from review_lab.api import app
 
 # Initialize FastAPI Test Client
@@ -39,3 +43,20 @@ def test_direct_review_endpoint(mock_invoke, mock_graph_result):
     
     # 4. Verify the underlying graph was called exactly once
     mock_invoke.assert_called_once()
+
+class TestReviewTimeout:
+    """A slow model gives a clear 504, not a request that never ends."""
+
+    @patch("review_lab.api.review_graph.invoke")
+    def test_model_timeout_returns_504(self, mock_invoke):
+        mock_invoke.side_effect = httpx.ReadTimeout("timed out")
+
+        response = client.post("/review", json={"code_snippet": "x = 1\n"})
+
+        assert response.status_code == 504
+        assert "OLLAMA_TIMEOUT_SECONDS" in response.json()["detail"]
+
+    def test_chat_client_has_call_timeout(self):
+        options = ChatModels.client_kwargs()
+
+        assert options["timeout"] == settings.OLLAMA_TIMEOUT_SECONDS

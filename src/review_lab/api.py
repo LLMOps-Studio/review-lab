@@ -2,12 +2,13 @@ import json
 import os
 import time
 
+import httpx
 import requests
-from fastapi import FastAPI, Request, HTTPException, BackgroundTasks
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
 from llmops_common.config.settings import settings
 from llmops_common.observability.instrumentation import instrument_app
+from pydantic import BaseModel
 
 from review_lab.agents.graph import build_review_graph
 from review_lab.findings import AnalyzerStep, FindingCollector, ReviewResult
@@ -93,6 +94,14 @@ def review_code(request: ReviewRequest) -> ReviewResult:
         result = review_graph.invoke(
             initial_state, config={"callbacks": LangfuseCallbacks.handlers()}
         )
+    except httpx.TimeoutException:
+        raise HTTPException(
+            status_code=504,
+            detail=(
+                f"The model did not answer in {settings.OLLAMA_TIMEOUT_SECONDS} s. "
+                "Use a smaller model or set OLLAMA_TIMEOUT_SECONDS."
+            ),
+        ) from None
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"Review pipeline failed: {e!s}")
     steps.append(

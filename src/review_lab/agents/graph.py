@@ -36,7 +36,11 @@ tool_node = ToolNode(tools)
 
 
 class ChatModels:
-    """One ChatOllama client for each model name, made on first use."""
+    """One ChatOllama client for each model name, made on first use.
+
+    Each LLM call stops after OLLAMA_TIMEOUT_SECONDS, so a slow model
+    gives an error and does not block the request.
+    """
 
     def __init__(self) -> None:
         self._clients: dict[str, ChatOllama] = {}
@@ -48,10 +52,16 @@ class ChatModels:
                 base_url=settings.OLLAMA_HOST,
                 model=name,
                 temperature=0.1,
-                # Sends LLM_API_KEY when the lab runs behind llmops-gateway.
-                **GatewayAuth.langchain_ollama_kwargs(),
+                client_kwargs=self.client_kwargs(),
             )
         return self._clients[name]
+
+    @staticmethod
+    def client_kwargs() -> dict:
+        """httpx options: the call timeout and, behind llmops-gateway, the API key."""
+        options = dict(GatewayAuth.langchain_ollama_kwargs().get("client_kwargs", {}))
+        options["timeout"] = settings.OLLAMA_TIMEOUT_SECONDS
+        return options
 
 
 chat_models = ChatModels()
