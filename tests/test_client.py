@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from review_lab.api import app
+from review_lab.review import Reviewer, ReviewDraft
 from review_lab.webhooks import GitHubWebhook
 
 # Initialize FastAPI Test Client
@@ -46,15 +47,15 @@ def test_review_missing_code_snippet_returns_422():
     assert response.status_code == 422
 
 
-@patch("review_lab.api.review_graph.invoke")
-def test_review_pipeline_failure_returns_500(mock_invoke):
-    """If the LangGraph pipeline raises, the API should surface a 500 with the error detail, not crash."""
-    mock_invoke.side_effect = RuntimeError("agent routing exploded")
+@patch.object(Reviewer, "draft")
+def test_review_failure_returns_500(mock_draft):
+    """If the review raises, the API should surface a 500 with the error detail, not crash."""
+    mock_draft.side_effect = RuntimeError("model call exploded")
 
     response = client.post("/review", json={"code_snippet": "print(1)"})
 
     assert response.status_code == 500
-    assert "agent routing exploded" in response.json()["detail"]
+    assert "model call exploded" in response.json()["detail"]
 
 
 def test_webhook_ignores_non_opened_events():
@@ -79,14 +80,14 @@ def test_webhook_missing_pull_request_is_ignored():
 
 
 @patch("review_lab.api.post_github_comment")
-@patch("review_lab.api.review_graph.invoke")
+@patch.object(Reviewer, "draft")
 @patch("review_lab.api.requests.get")
-def test_webhook_opened_pr_queues_review(mock_get, mock_invoke, mock_post_comment):
+def test_webhook_opened_pr_queues_review(mock_get, mock_draft, mock_post_comment):
     """An opened-PR webhook should fetch the diff, queue the review, and respond immediately (202-style accept)."""
     mock_diff_response = MagicMock()
     mock_diff_response.text = "diff --git a/foo.py b/foo.py"
     mock_get.return_value = mock_diff_response
-    mock_invoke.return_value = {"final_review": "Looks fine."}
+    mock_draft.return_value = ReviewDraft(summary="Looks fine.")
 
     payload = {
         "action": "opened",
@@ -108,7 +109,7 @@ def test_webhook_opened_pr_queues_review(mock_get, mock_invoke, mock_post_commen
     mock_get.assert_called_once_with(
         "https://api.github.com/repos/x/y/pulls/1.diff", timeout=30
     )
-    mock_invoke.assert_called_once()
+    mock_draft.assert_called_once()
     mock_post_comment.assert_called_once()
 
 
@@ -170,9 +171,9 @@ class TestWebhookSignature:
         assert not webhook.verify(b"Hello, World!", None)
 
 
-@patch("review_lab.api.review_graph.invoke")
-def test_review_returns_tool_findings_and_the_agent_summary(mock_invoke):
-    mock_invoke.return_value = {"final_review": "Block this change."}
+@patch.object(Reviewer, "draft")
+def test_review_returns_tool_findings_and_the_model_summary(mock_draft):
+    mock_draft.return_value = ReviewDraft(summary="Block this change.")
     code = (
         "import sqlite3\n"
         "def get_user(name):\n"
@@ -187,10 +188,9 @@ def test_review_returns_tool_findings_and_the_agent_summary(mock_invoke):
     data = response.json()
     assert data["review"] == "Block this change."
     assert data["model"] == "phi3:mini"
-    assert {"security", "style", "performance", "supervisor"} == {
+    assert {"security", "style", "performance", "llm"} == {
         s["agent"] for s in data["steps"]
     }
     sql = [f for f in data["findings"] if f["rule"] == "B608"]
-    assert sql and sql[0]["line"] == 4
-    assert mock_invoke.call_args.args[0]["model"] == "phi3:mini"
-    assert mock_invoke.call_args.kwargs["config"]["callbacks"] == []
+    assert sql and sql[0]["line"] == 4 and sql[0]["source"] == "bandit"
+    assert mock_draft.call_args.args[2] == "phi3:mini"

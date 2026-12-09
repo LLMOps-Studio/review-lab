@@ -1,6 +1,5 @@
 import json
 import os
-import time
 
 import httpx
 import requests
@@ -10,14 +9,16 @@ from llmops_common.config.settings import settings
 from llmops_common.observability.instrumentation import instrument_app
 from pydantic import BaseModel
 
-from review_lab.agents.graph import build_review_graph
-from review_lab.findings import AnalyzerStep, FindingCollector, ReviewResult
-from review_lab.tracing.langfuse_callbacks import LangfuseCallbacks
+from review_lab.findings import ReviewResult
+from review_lab.review import Reviewer, ReviewOutputError
 from review_lab.webhooks import GitHubWebhook
 
 app = FastAPI(
-    title="Review Lab - Multi-Agent AI Code Reviewer",
-    description="LangGraph powered supervisor agent for automated PR reviews."
+    title="Review Lab - AI Code Reviewer",
+    description=(
+        "Static analyzers (bandit, pylint, AST) and one model call give typed "
+        "findings and a PR comment."
+    ),
 )
 instrument_app(app)
 
@@ -35,8 +36,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Initialize the LangGraph workflow
-review_graph = build_review_graph()
+reviewer = Reviewer()
 
 @app.get("/health")
 def health_check():
@@ -71,29 +71,12 @@ def review_code(request: ReviewRequest) -> ReviewResult:
     """
     Direct endpoint to submit code for AI review.
 
-    The findings table comes from bandit, pylint and an AST check; the LLM
-    agents write the summary. Langfuse traces the agents when its keys are
-    set.
+    bandit, pylint and an AST check find issues first. Then one model call
+    writes the summary and adds the issues that the tools did not find
+    (source "llm"). Langfuse traces the call when its keys are set.
     """
-    findings, steps = FindingCollector().collect(request.code_snippet)
-    initial_state = {
-        "messages": [],
-        "code_snippet": request.code_snippet,
-        "next_agent": "supervisor",
-        "final_review": "",
-        "tool_findings": "\n".join(
-            f"- {f.severity.value} {f.agent} line {f.line}: {f.message} ({f.rule})"
-            for f in findings
-        ),
-    }
-    if request.model:
-        initial_state["model"] = request.model
-
-    started = time.perf_counter()
     try:
-        result = review_graph.invoke(
-            initial_state, config={"callbacks": LangfuseCallbacks.handlers()}
-        )
+        return reviewer.review(request.code_snippet, request.model)
     except httpx.TimeoutException:
         raise HTTPException(
             status_code=504,
@@ -102,21 +85,10 @@ def review_code(request: ReviewRequest) -> ReviewResult:
                 "Use a smaller model or set OLLAMA_TIMEOUT_SECONDS."
             ),
         ) from None
+    except ReviewOutputError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(status_code=500, detail=f"Review pipeline failed: {e!s}")
-    steps.append(
-        AnalyzerStep(
-            agent="supervisor",
-            findings=len(findings),
-            seconds=round(time.perf_counter() - started, 3),
-        )
-    )
-    return ReviewResult(
-        review=result.get("final_review") or "No review generated.",
-        model=request.model or settings.OLLAMA_DEFAULT_MODEL,
-        findings=findings,
-        steps=steps,
-    )
+        raise HTTPException(status_code=500, detail=f"Review failed: {e!s}")
 
 @app.post("/webhook/github")
 async def github_webhook(request: Request, background_tasks: BackgroundTasks):
@@ -150,7 +122,7 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks):
         if not (GitHubWebhook.is_diff_url(diff_url) and GitHubWebhook.is_api_url(comments_url)):
             raise HTTPException(status_code=422, detail="PR URLs are not GitHub URLs.")
         
-        # The diff download and the agents run in the background: GitHub
+        # The diff download and the review run in the background: GitHub
         # expects a fast answer, and a blocking call here would stop the
         # event loop.
         background_tasks.add_task(process_pr_background, diff_url, comments_url)
@@ -160,23 +132,12 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks):
     return {"status": "ignored", "message": "Not an opened PR event."}
 
 def process_pr_background(diff_url: str, comments_url: str):
-    """Background task: fetch the diff, run the agents, post the result."""
+    """Background task: fetch the diff, review it, post the result."""
     code_diff = requests.get(diff_url, timeout=30).text
-    initial_state = {
-        "messages": [],
-        "code_snippet": code_diff,
-        "next_agent": "supervisor",
-        "final_review": ""
-    }
-    
     try:
-        result = review_graph.invoke(initial_state, config={"callbacks": LangfuseCallbacks.handlers()})
-        final_review = result.get("final_review")
-        
-        # Append an AI signature
-        final_review += "\n\n---\n*🤖 This review was generated by the LangGraph Multi-Agent LLMOps Pipeline.*"
-        
-        # Post back to GitHub
-        post_github_comment(comments_url, final_review)
-    except Exception as e:
+        result = reviewer.review(code_diff)
+        post_github_comment(
+            comments_url, result.review + "\n\n---\n*Review by LLMOps review-lab.*"
+        )
+    except Exception as e:  # noqa: BLE001
         print(f"Background PR processing failed: {e}")

@@ -1,7 +1,7 @@
 """Runs bandit, pylint and an AST check on a code change.
 
-The rows of the findings table come from these tools, not from the LLM:
-a model can summarise findings but must not invent line numbers.
+These rows come from the tools, not from the model. The model adds its own
+rows with source "llm" (review.Reviewer).
 pylint (GPL-2.0) and bandit run as separate programs; they are not
 imported.
 """
@@ -63,6 +63,7 @@ class FindingCollector:
             Finding(
                 severity=Severity(issue["issue_severity"].lower()),
                 agent="security",
+                source="bandit",
                 line=issue.get("line_number"),
                 rule=issue["test_id"],
                 message=issue["issue_text"],
@@ -78,6 +79,7 @@ class FindingCollector:
             Finding(
                 severity=self.PYLINT_SEVERITY.get(item["type"], Severity.LOW),
                 agent="style",
+                source="pylint",
                 line=item.get("line"),
                 rule=item["symbol"],
                 message=item["message"],
@@ -93,6 +95,7 @@ class FindingCollector:
                 Finding(
                     severity=Severity.HIGH,
                     agent="performance",
+                    source="ast",
                     line=exc.lineno,
                     rule="syntax-error",
                     message=f"The code does not parse: {exc.msg}",
@@ -108,6 +111,7 @@ class FindingCollector:
                     Finding(
                         severity=Severity.MEDIUM,
                         agent="performance",
+                        source="ast",
                         line=node.lineno,
                         rule="nested-loop",
                         message="A loop holds another loop: O(n^2) or worse.",
