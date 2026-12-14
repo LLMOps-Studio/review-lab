@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from review_lab.api import app
-from review_lab.review import Reviewer, ReviewDraft
+from review_lab.review import ReviewDraft, Reviewer
 from review_lab.webhooks import GitHubWebhook
 
 # Initialize FastAPI Test Client
@@ -164,7 +164,7 @@ class TestWebhookSignature:
         """The example of the GitHub documentation."""
         webhook = GitHubWebhook("It's a Secret to Everybody")
         header = (
-            "sha256=757107ea0eb2509fc211221cce984b8a37570b6d" "7586c22c46f4379c8b043e17"
+            "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
         )
         assert webhook.verify(b"Hello, World!", header)
         assert not webhook.verify(b"Hello, World!", header.upper())

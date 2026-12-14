@@ -49,10 +49,15 @@ class Reviewer:
         self.chat_models = chat_models or ChatModels()
         self.collector = collector or FindingCollector()
 
-    def review(self, code: str, model: str | None = None) -> ReviewResult:
+    def review(
+        self, code: str, model: str | None = None, instructions: str | None = None
+    ) -> ReviewResult:
+        """``instructions``: extra rules of the team for the model, e.g. the
+        prompt of an agent version under test. They do not replace the
+        output format."""
         findings, steps = self.collector.collect(code)
         started = time.perf_counter()
-        draft = self.draft(code, findings, model)
+        draft = self.draft(code, findings, model, instructions)
         found = [Finding(source="llm", **item.model_dump()) for item in draft.findings]
         steps.append(
             AnalyzerStep(
@@ -69,7 +74,11 @@ class Reviewer:
         )
 
     def draft(
-        self, code: str, findings: list[Finding], model: str | None
+        self,
+        code: str,
+        findings: list[Finding],
+        model: str | None,
+        instructions: str | None = None,
     ) -> ReviewDraft:
         """The one model call. A wrong answer raises ReviewOutputError."""
         facts = "\n".join(
@@ -78,7 +87,10 @@ class Reviewer:
         )
         prompt = f"Tool findings:\n{facts or 'none'}\n\nCode:\n```\n{code}\n```"
         answer = self.chat_models.get(model).invoke(
-            [SystemMessage(content=self.SYSTEM), HumanMessage(content=prompt)],
+            [
+                SystemMessage(content=self.system(instructions)),
+                HumanMessage(content=prompt),
+            ],
             config={"callbacks": LangfuseCallbacks.handlers()},
         )
         try:
@@ -87,6 +99,12 @@ class Reviewer:
             raise ReviewOutputError(
                 f"The model answer is not a review in the expected JSON shape: {exc.errors()[0]['msg']}"
             ) from None
+
+    @classmethod
+    def system(cls, instructions: str | None) -> str:
+        if not instructions or not instructions.strip():
+            return cls.SYSTEM
+        return f"{cls.SYSTEM}\nRules of the team:\n{instructions.strip()}"
 
     @staticmethod
     def ordered(findings: list[Finding]) -> list[Finding]:

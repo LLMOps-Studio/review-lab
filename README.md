@@ -14,6 +14,8 @@ A model alone can invent issues and line numbers. Static analyzers are exact but
 
 The lab runs alone (`POST /review`, the UI page Review) or as the `code_review` node of an LLMOps Studio workflow. The GitHub webhook (below) uses the same review.
 
+`POST /review` takes `code_snippet`, `model` (a model of the gateway) and `instructions` (optional). The instructions are rules of a team that go after the system prompt; they do not change the output format. The `code` gate profile of LLMOps Studio sends the prompt of the agent version as `instructions`.
+
 ## Webhook security
 
 The webhook endpoint `/webhook/github` accepts only events that GitHub signed.

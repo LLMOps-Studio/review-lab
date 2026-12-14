@@ -65,6 +65,19 @@ class TestReviewer:
         prompt = chat.model.invoke.call_args.args[0][1].content
         assert "bandit" in prompt and "os.system" in prompt
 
+    def test_instructions_extend_the_system_prompt(self):
+        chat = FakeChatModels(json.dumps(ANSWER))
+
+        Reviewer(chat_models=chat).review(CODE, instructions="Flag every eval call.")
+        Reviewer(chat_models=chat).review(CODE)
+
+        first, second = (
+            call.args[0][0].content for call in chat.model.invoke.call_args_list
+        )
+        assert first.startswith(Reviewer.SYSTEM)
+        assert first.endswith("Rules of the team:\nFlag every eval call.")
+        assert second == Reviewer.SYSTEM
+
     def test_most_severe_first(self):
         result = Reviewer(chat_models=FakeChatModels(json.dumps(ANSWER))).review(CODE)
 

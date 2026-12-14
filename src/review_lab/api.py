@@ -7,7 +7,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from llmops_common.config.settings import settings
 from llmops_common.observability.instrumentation import instrument_app
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from review_lab.findings import ReviewResult
 from review_lab.review import Reviewer, ReviewOutputError
@@ -28,8 +28,7 @@ instrument_app(app)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=os.getenv(
-        "CORS_ALLOWED_ORIGINS",
-        "http://localhost:5173,http://localhost:3000"
+        "CORS_ALLOWED_ORIGINS", "http://localhost:5173,http://localhost:3000"
     ).split(","),
     allow_credentials=True,
     allow_methods=["*"],
@@ -38,16 +37,21 @@ app.add_middleware(
 
 reviewer = Reviewer()
 
+
 @app.get("/health")
 def health_check():
     """Confirms the laboratory API is up and running."""
     return {"status": "healthy", "service": "review-lab"}
+
 
 class ReviewRequest(BaseModel):
     code_snippet: str
     pr_url: str | None = None
     # A model name of the gateway; default OLLAMA_DEFAULT_MODEL.
     model: str | None = None
+    # Extra rules for the model (e.g. the prompt of an agent version).
+    instructions: str | None = Field(default=None, max_length=8000)
+
 
 def post_github_comment(pr_comments_url: str, comment_body: str):
     """Posts the final AI review back to the GitHub PR."""
@@ -55,16 +59,17 @@ def post_github_comment(pr_comments_url: str, comment_body: str):
     if not token:
         print("⚠️ GITHUB_TOKEN not set. Skipping actual PR comment posting.")
         return
-        
+
     headers = {
         "Authorization": f"token {token}",
-        "Accept": "application/vnd.github.v3+json"
+        "Accept": "application/vnd.github.v3+json",
     }
     response = requests.post(
         pr_comments_url, json={"body": comment_body}, headers=headers, timeout=30
     )
     if response.status_code != 201:
         print(f"❌ Failed to post comment: {response.text}")
+
 
 @app.post("/review")
 def review_code(request: ReviewRequest) -> ReviewResult:
@@ -76,7 +81,9 @@ def review_code(request: ReviewRequest) -> ReviewResult:
     (source "llm"). Langfuse traces the call when its keys are set.
     """
     try:
-        return reviewer.review(request.code_snippet, request.model)
+        return reviewer.review(
+            request.code_snippet, request.model, request.instructions
+        )
     except httpx.TimeoutException:
         raise HTTPException(
             status_code=504,
@@ -89,6 +96,7 @@ def review_code(request: ReviewRequest) -> ReviewResult:
         raise HTTPException(status_code=502, detail=str(exc)) from None
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"Review failed: {e!s}")
+
 
 @app.post("/webhook/github")
 async def github_webhook(request: Request, background_tasks: BackgroundTasks):
@@ -119,17 +127,21 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks):
         pr_data = payload["pull_request"]
         diff_url = pr_data.get("diff_url", "")
         comments_url = pr_data.get("comments_url", "")
-        if not (GitHubWebhook.is_diff_url(diff_url) and GitHubWebhook.is_api_url(comments_url)):
+        if not (
+            GitHubWebhook.is_diff_url(diff_url)
+            and GitHubWebhook.is_api_url(comments_url)
+        ):
             raise HTTPException(status_code=422, detail="PR URLs are not GitHub URLs.")
-        
+
         # The diff download and the review run in the background: GitHub
         # expects a fast answer, and a blocking call here would stop the
         # event loop.
         background_tasks.add_task(process_pr_background, diff_url, comments_url)
-        
+
         return {"status": "accepted", "message": "PR review task queued."}
-        
+
     return {"status": "ignored", "message": "Not an opened PR event."}
+
 
 def process_pr_background(diff_url: str, comments_url: str):
     """Background task: fetch the diff, review it, post the result."""
