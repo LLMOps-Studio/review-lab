@@ -41,6 +41,10 @@ This lab is built to be modular. Based on specific company needs, the following 
 | Other review prompt | `src/review_lab/review/reviewer.py` | Change `Reviewer.SYSTEM` |
 | Enterprise Observability | `.env` | Swap local Langfuse keys for Datadog or Arize AI |
 
+## Licence of the analyzers
+
+The lab runs `pylint` as a separate process and reads its JSON output. `pylint` is licensed under GPL-2.0. The lab does not import or change it, and this repository does not contain its code. Its licence applies to the installed package, not to this repository (MIT). `bandit` is licensed under Apache-2.0.
+
 ## 🚀 Setup Instructions
 
 ```bash
