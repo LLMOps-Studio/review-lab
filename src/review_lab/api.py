@@ -1,14 +1,18 @@
 import json
 import os
+import time
 
+import httpx
 import requests
-from fastapi import FastAPI, Request, HTTPException, BackgroundTasks
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from langfuse.langchain import CallbackHandler
+from llmops_common.config.settings import settings
 from llmops_common.observability.instrumentation import instrument_app
+from pydantic import BaseModel
 
 from review_lab.agents.graph import build_review_graph
+from review_lab.findings import AnalyzerStep, FindingCollector, ReviewResult
+from review_lab.tracing.langfuse_callbacks import LangfuseCallbacks
 from review_lab.webhooks import GitHubWebhook
 
 app = FastAPI(
@@ -42,6 +46,8 @@ def health_check():
 class ReviewRequest(BaseModel):
     code_snippet: str
     pr_url: str | None = None
+    # A model name of the gateway; default OLLAMA_DEFAULT_MODEL.
+    model: str | None = None
 
 def post_github_comment(pr_comments_url: str, comment_body: str):
     """Posts the final AI review back to the GitHub PR."""
@@ -61,34 +67,56 @@ def post_github_comment(pr_comments_url: str, comment_body: str):
         print(f"❌ Failed to post comment: {response.text}")
 
 @app.post("/review")
-async def review_code(request: ReviewRequest):
+def review_code(request: ReviewRequest) -> ReviewResult:
     """
     Direct endpoint to submit code for AI review.
-    Integrates Langfuse for deep observability of the agent routing.
+
+    The findings table comes from bandit, pylint and an AST check; the LLM
+    agents write the summary. Langfuse traces the agents when its keys are
+    set.
     """
-    # 1. Initialize Langfuse Callback Handler for Observability (RV-07)
-    langfuse_handler = CallbackHandler()
-    
+    findings, steps = FindingCollector().collect(request.code_snippet)
     initial_state = {
         "messages": [],
         "code_snippet": request.code_snippet,
         "next_agent": "supervisor",
-        "final_review": ""
+        "final_review": "",
+        "tool_findings": "\n".join(
+            f"- {f.severity.value} {f.agent} line {f.line}: {f.message} ({f.rule})"
+            for f in findings
+        ),
     }
-    
+    if request.model:
+        initial_state["model"] = request.model
+
+    started = time.perf_counter()
     try:
-        # 2. Execute the LangGraph workflow with tracing
-        print(f"🚀 Starting multi-agent review process...")
         result = review_graph.invoke(
-            initial_state, 
-            config={"callbacks": [langfuse_handler]}
+            initial_state, config={"callbacks": LangfuseCallbacks.handlers()}
         )
-        
-        final_review_markdown = result.get("final_review", "No review generated.")
-        return {"status": "success", "review": final_review_markdown}
-        
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Review pipeline failed: {str(e)}")
+    except httpx.TimeoutException:
+        raise HTTPException(
+            status_code=504,
+            detail=(
+                f"The model did not answer in {settings.OLLAMA_TIMEOUT_SECONDS} s. "
+                "Use a smaller model or set OLLAMA_TIMEOUT_SECONDS."
+            ),
+        ) from None
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Review pipeline failed: {e!s}")
+    steps.append(
+        AnalyzerStep(
+            agent="supervisor",
+            findings=len(findings),
+            seconds=round(time.perf_counter() - started, 3),
+        )
+    )
+    return ReviewResult(
+        review=result.get("final_review") or "No review generated.",
+        model=request.model or settings.OLLAMA_DEFAULT_MODEL,
+        findings=findings,
+        steps=steps,
+    )
 
 @app.post("/webhook/github")
 async def github_webhook(request: Request, background_tasks: BackgroundTasks):
@@ -134,7 +162,6 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks):
 def process_pr_background(diff_url: str, comments_url: str):
     """Background task: fetch the diff, run the agents, post the result."""
     code_diff = requests.get(diff_url, timeout=30).text
-    langfuse_handler = CallbackHandler()
     initial_state = {
         "messages": [],
         "code_snippet": code_diff,
@@ -143,7 +170,7 @@ def process_pr_background(diff_url: str, comments_url: str):
     }
     
     try:
-        result = review_graph.invoke(initial_state, config={"callbacks": [langfuse_handler]})
+        result = review_graph.invoke(initial_state, config={"callbacks": LangfuseCallbacks.handlers()})
         final_review = result.get("final_review")
         
         # Append an AI signature

@@ -168,3 +168,29 @@ class TestWebhookSignature:
         assert webhook.verify(b"Hello, World!", header)
         assert not webhook.verify(b"Hello, World!", header.upper())
         assert not webhook.verify(b"Hello, World!", None)
+
+
+@patch("review_lab.api.review_graph.invoke")
+def test_review_returns_tool_findings_and_the_agent_summary(mock_invoke):
+    mock_invoke.return_value = {"final_review": "Block this change."}
+    code = (
+        "import sqlite3\n"
+        "def get_user(name):\n"
+        "    conn = sqlite3.connect('app.db')\n"
+        "    q = f\"SELECT * FROM users WHERE name = '{name}'\"\n"
+        "    return conn.execute(q).fetchall()\n"
+    )
+
+    response = client.post("/review", json={"code_snippet": code, "model": "phi3:mini"})
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["review"] == "Block this change."
+    assert data["model"] == "phi3:mini"
+    assert {"security", "style", "performance", "supervisor"} == {
+        s["agent"] for s in data["steps"]
+    }
+    sql = [f for f in data["findings"] if f["rule"] == "B608"]
+    assert sql and sql[0]["line"] == 4
+    assert mock_invoke.call_args.args[0]["model"] == "phi3:mini"
+    assert mock_invoke.call_args.kwargs["config"]["callbacks"] == []
