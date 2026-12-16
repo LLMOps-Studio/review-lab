@@ -1,22 +1,20 @@
-# 🧪 Review Lab: Multi-Agent AI Code Reviewer
+# 🧪 Review Lab: AI Code Reviewer
 
-![Status: Completed](https://img.shields.io/badge/Status-Completed-success)
-![Stack: LangGraph | FastAPI | Langfuse](https://img.shields.io/badge/Stack-LangGraph%20%7C%20FastAPI%20%7C%20Langfuse-blue)
+![Stack: FastAPI | bandit | pylint | Langfuse](https://img.shields.io/badge/Stack-FastAPI%20%7C%20bandit%20%7C%20pylint%20%7C%20Langfuse-blue)
 
-## 📌 Problem & Objective
-Traditional code review is bottlenecked by human bandwidth, while single-prompt AI reviewers often hallucinate or miss subtle architectural flaws. **Review Lab** solves this by implementing a **Multi-Agent Supervisor Pattern** (powered by LangGraph). Instead of one generic AI, the code is analyzed by specialized agents (Security, Style, Performance) grounded with actual static analysis tools (`bandit`, `pylint`, `ast`), orchestrated by a Lead Supervisor.
+## Problem and objective
+A model alone can invent issues and line numbers. Static analyzers are exact but miss issues that need context. **Review Lab** uses both: the analyzers find issues first, then one model call writes the PR comment and adds the issues that the analyzers did not find.
 
-*Note: This architecture is a direct code-review adaptation of the Supervisor Pattern used in complex financial reasoning engines like Agentic Investing.*
+## How a review works
+1. `bandit` finds security issues, `pylint` finds style issues and an AST check finds nested loops (O(n²)).
+2. One model call gets the code and these findings as facts. It answers in a fixed JSON shape: a markdown `summary` and its own `findings`.
+3. The answer is checked. An answer outside the JSON shape gives HTTP 502, not a partial review.
+4. Each finding has `severity`, `agent` (security, style or performance), `line`, `rule`, `message` and `source` (`bandit`, `pylint`, `ast` or `llm`).
+5. Langfuse traces the model call when its keys are set.
 
-## 🏗 Architecture
-1. **GitHub Webhook:** Triggers on PR creation.
-2. **FastAPI Background Worker:** Asynchronously processes the diff to prevent GitHub timeouts.
-3. **LangGraph Orchestrator:** - **Supervisor Node:** Routes logic based on file type/state.
-   - **Security Agent:** Uses `bandit` tool to find hardcoded secrets/injections.
-   - **Style Agent:** Uses `pylint` tool to enforce PEP 8.
-   - **Performance Agent:** Uses `ast` to detect O(N^2) complexity bottlenecks.
-   - **Summarizer:** Compiles findings into a professional markdown comment.
-4. **Langfuse:** Traces token usage and latency per sub-agent.
+The lab runs alone (`POST /review`, the UI page Review) or as the `code_review` node of an LLMOps Studio workflow. The GitHub webhook (below) uses the same review.
+
+`POST /review` takes `code_snippet`, `model` (a model of the gateway) and `instructions` (optional). The instructions are rules of a team that go after the system prompt; they do not change the output format. The `code` gate profile of LLMOps Studio sends the prompt of the agent version as `instructions`.
 
 ## Webhook security
 
@@ -34,21 +32,18 @@ The webhook endpoint `/webhook/github` accepts only events that GitHub signed.
 
 The lab compares the HMAC-SHA256 of the raw body in constant time. The diff download and the review run in a background task, thus GitHub gets a fast response.
 
-## 📊 Concrete Metrics (Smoke Test Baseline)
-| Metric | Value | Target |
-|---|---|---|
-| End-to-End Review Latency | ~18.4s (Phi-3) | < 30s |
-| Tool Grounding Accuracy | 100% | 100% (No Hallucinations) |
-| CI/CD Pipeline Mock | 100% PASS | PASS |
-
 ## 🔌 Extension Points (Modular Design)
 This lab is built to be modular. Based on specific company needs, the following components can be swapped in under 1 hour:
 
 | Client Requirement | Target Component | Modification |
 |---|---|---|
 | Cloud LLM (OpenAI/Anthropic) | `llmops-common` | Switch `OLLAMA_DEFAULT_MODEL` to OpenAI via `BaseLLMClient` |
-| Alternative Orchestration | `src/review_lab/agents/graph.py` | Swap LangGraph for CrewAI or AutoGen |
+| Other review prompt | `src/review_lab/review/reviewer.py` | Change `Reviewer.SYSTEM` |
 | Enterprise Observability | `.env` | Swap local Langfuse keys for Datadog or Arize AI |
+
+## Licence of the analyzers
+
+The lab runs `pylint` as a separate process and reads its JSON output. `pylint` is licensed under GPL-2.0. The lab does not import or change it, and this repository does not contain its code. Its licence applies to the installed package, not to this repository (MIT). `bandit` is licensed under Apache-2.0.
 
 ## 🚀 Setup Instructions
 

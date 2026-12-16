@@ -14,10 +14,13 @@ class Severity(str, Enum):
 
 class Finding(BaseModel):
     severity: Severity
+    # The area of the finding.
     agent: Literal["security", "style", "performance"]
     line: int | None = None
     rule: str
     message: str
+    # Who found it: a static analyzer, or the model.
+    source: Literal["bandit", "pylint", "ast", "llm"]
 
 
 class AnalyzerStep(BaseModel):
@@ -29,9 +32,10 @@ class AnalyzerStep(BaseModel):
 
 class ReviewResult(BaseModel):
     status: Literal["success"] = "success"
-    # Written by the LLM agents: a summary of the findings for a PR comment.
+    # Written by the model: a summary of the findings for a PR comment.
     review: str
     model: str
-    # From the analyzers (bandit, pylint, AST), not from the LLM.
+    # From the analyzers (bandit, pylint, AST) and from the model; see
+    # Finding.source.
     findings: list[Finding]
     steps: list[AnalyzerStep]

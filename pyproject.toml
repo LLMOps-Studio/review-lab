@@ -1,7 +1,7 @@
 [project]
 name = "review-lab"
 version = "0.1.0"
-description = "LLMOps laboratory for multi-agent code review using LangGraph."
+description = "LLMOps laboratory for code review: static analyzers and one model call."
 requires-python = ">=3.11"
 authors = [
   { name = "Muhammet Ali Varlik", email = "iletisim.muhammetalivarlik@gmail.com" }
@@ -11,10 +11,8 @@ dependencies = [
   "python-dotenv",
   "requests",
   "httpx",
-  "langchain>=0.3,<0.4",
   "langchain-core>=0.3,<0.4",
   "langchain-ollama>=0.3",
-  "langgraph>=0.2,<0.3",
   "fastapi",
   "uvicorn",
   "langfuse>=2.0.0",
